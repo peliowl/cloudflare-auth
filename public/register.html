@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>注册 - Cloudflare Auth</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="/styles/tailwind.css">
     <link rel="stylesheet" href="/styles/common.css">
     <script src="/scripts/alert.js"></script>
     <script src="/scripts/register.js" defer></script>
@@ -41,7 +41,7 @@
                     <div class="flex gap-3">
                         <input type="text" id="verification-code" maxlength="6" pattern="[0-9]{6}"
                             class="m-input flex-1" placeholder="6 位验证码" inputmode="numeric">
-                        <button type="button" id="send-code-btn" class="m-button-outline whitespace-nowrap" style="width:120px;flex-shrink:0;">发送验证码</button>
+                        <button type="button" id="send-code-btn" class="m-button-outline w-[120px] shrink-0 whitespace-nowrap">发送验证码</button>
                     </div>
                 </div>
 

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>个人信息 - Cloudflare Auth</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="/styles/tailwind.css">
     <link rel="stylesheet" href="/styles/common.css">
     <script src="/scripts/alert.js"></script>
 </head>
@@ -25,7 +25,7 @@
                             <p class="text-sm text-slate-400 mt-0.5">账号详情</p>
                         </div>
                     </div>
-                    <button id="logout-btn" class="m-button-outline" style="width:auto; padding:0.4rem 1rem; font-size:0.75rem;">
+                    <button id="logout-btn" class="m-button-outline w-auto px-4 py-2 text-xs">
                         退出
                     </button>
                 </div>
@@ -39,7 +39,7 @@
             </div>
 
             <!-- Tab Panels inside a single card -->
-            <div class="m-card" style="border-top-left-radius:0; border-top-right-radius:0; margin-top:0.75rem;">
+            <div class="m-card rounded-t-none mt-3">
                 <!-- Panel: 基本信息 -->
                 <div id="panel-info" class="m-tab-panel m-tab-panel-active">
                     <div class="m-info-row">
@@ -103,7 +103,7 @@
 
                 <!-- Panel: 网络信息 -->
                 <div id="panel-network" class="m-tab-panel">
-                    <div id="geo-loading" class="m-loading" style="padding:1rem 0;">获取中...</div>
+                    <div id="geo-loading" class="m-loading py-4">获取中...</div>
                     <div id="geo-content" class="hidden">
                         <div class="m-info-row">
                             <span class="m-info-label">IP 地址</span>
@@ -122,8 +122,8 @@
                             <span id="geo-timezone" class="m-info-value"></span>
                         </div>
                     </div>
-                    <div id="geo-error" class="hidden" style="padding:0.5rem 0;">
-                        <button id="geo-retry-btn" class="m-link" style="font-size:0.75rem;">重试</button>
+                    <div id="geo-error" class="hidden py-2">
+                        <button id="geo-retry-btn" class="m-link text-xs">重试</button>
                     </div>
                 </div>
             </div>

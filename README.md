@@ -1,147 +1,104 @@
 # Cloudflare Auth
 
-基于 Cloudflare Workers Python 运行时的用户认证与授权系统，使用 FastAPI 框架构建，支持密码登录与 Google OAuth 2.0 第三方登录。
+基于 Cloudflare Workers Python 运行时的认证服务，使用 FastAPI、D1、Google OAuth、Resend 和 Turnstile。浏览器会话通过 `HttpOnly` Cookie 交付，刷新令牌不在前端存储。
 
 ## 技术栈
 
-- **运行时**：Cloudflare Workers（Python / Pyodide）
-- **Web 框架**：FastAPI
-- **数据库**：Cloudflare D1（SQLite）
-- **KV 存储**：Cloudflare Workers KV（令牌黑名单 & OAuth State）
-- **认证**：JWT（HS256，手动实现）+ PBKDF2-SHA256 密码哈希
-- **第三方登录**：Google OAuth 2.0 授权码流程
-- **前端**：静态 HTML + TailwindCSS CDN + Vanilla JavaScript
+- Cloudflare Workers（Python / FastAPI）
+- Cloudflare D1：用户、OAuth、会话、验证码、OAuth state 和一次性交换码
+- Google OAuth 2.0 授权码流程
+- PBKDF2-SHA256 版本化密码哈希
+- HS256 JWT（固定算法、issuer/audience/token type 校验）
 
-## 项目结构
+## 架构
 
-```
+```text
 src/
-├── main.py                  # FastAPI 应用入口，路由注册
-├── schema.sql               # D1 数据库建表 DDL
-├── auth/
-│   ├── router.py            # 认证路由（注册/登录/刷新/注销）
-│   ├── oauth_router.py      # OAuth 路由（授权/回调）
-│   ├── service.py           # 认证业务逻辑
-│   ├── oauth_service.py     # OAuth 业务逻辑
-│   ├── dependencies.py      # FastAPI 依赖注入（当前用户、角色校验）
-│   └── models.py            # Pydantic 请求/响应模型
-├── users/
-│   ├── router.py            # 用户路由（个人信息/地理位置/登录历史）
-│   ├── repository.py        # 用户 & OAuth 账号数据库操作
-│   └── login_history_repository.py  # 登录历史数据库操作
-└── core/
-    ├── jwt_utils.py         # JWT 生成、验证与黑名单管理
-    ├── password.py          # PBKDF2-SHA256 密码哈希
-    └── config.py            # 配置常量（含 OAuth 端点）
-public/
-├── index.html               # 用户主页
-├── login.html               # 登录页
-├── register.html            # 注册页
-├── profile.html             # 个人信息页
-├── oauth-callback.html      # OAuth 回调中转页
-├── styles/common.css        # 公共样式
-└── scripts/alert.js         # Alert 组件
-migrations/                  # D1 数据库迁移脚本
-scripts/deploy.bat           # 自动化部署脚本
+  main.py            # Worker composition root 与 request context
+  app.py             # create_app()、异常处理与来源校验
+  auth/              # 登录、注册、OAuth、会话轮换
+  users/             # 用户资料、密码、登录历史
+  core/              # settings、errors、context、JWT、password
+  infrastructure/    # D1 repositories
+migrations/          # 唯一 schema source of truth
+public/              # 静态前端
+tests/               # unit/security/integration-style tests
 ```
 
-## API 端点
+## API
 
-| 方法 | 路径 | 描述 | 认证 |
-|------|------|------|------|
-| POST | `/auth/register` | 用户注册 | 否 |
-| POST | `/auth/login` | 密码登录 | 否 |
-| POST | `/auth/refresh` | 刷新令牌 | 否 |
-| POST | `/auth/logout` | 注销登录 | 是 |
-| GET | `/auth/oauth/{provider}` | 发起 OAuth 登录 | 否 |
-| GET | `/auth/oauth/callback/{provider}` | OAuth 回调处理 | 否 |
-| GET | `/users/me` | 获取当前用户信息 | 是 |
-| GET | `/users/me/detail` | 获取用户详细信息 | 是 |
-| GET | `/users/me/geo` | 获取 IP 与地理位置 | 是 |
-| GET | `/users/me/login-history` | 登录历史（分页） | 是 |
-| PUT | `/users/me/password` | OAuth 用户设置密码 | 是 |
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/healthz` | 健康检查 |
+| POST | `/auth/register` | 注册；验证码一次性消费 |
+| POST | `/auth/send-verification-code` | 发送验证码；Turnstile + D1 限流 |
+| POST | `/auth/login` | 密码登录并设置会话 Cookie |
+| POST | `/auth/refresh` | 刷新会话并原子轮换 refresh token |
+| POST | `/auth/logout` | 吊销 token family 并清除 Cookie |
+| GET | `/auth/oauth/{provider}` | 发起 OAuth |
+| GET | `/auth/oauth/callback/{provider}` | 消费 state 并创建一次性 exchange code |
+| POST | `/auth/oauth/exchange` | 用 exchange code 建立 HttpOnly 会话 |
+| GET/PUT | `/users/me...` | 当前用户资料、地理位置、密码和历史 |
 
-## 快速开始
+## 本地开发
 
-### 前置条件
+1. 使用 Node.js 22 或更新版本，然后安装依赖：
 
-- [Node.js](https://nodejs.org/) ≥ 18
-- [uv](https://docs.astral.sh/uv/)（Python 包管理器）
-- Cloudflare 账号
+   ```bash
+   npm install
+   ```
 
-### 本地开发
+2. 配置 secrets：
 
-1. 克隆仓库并安装依赖：
+   ```bash
+   cp .dev.vars.example .dev.vars
+   ```
+
+3. 应用本地迁移：
+
+   ```bash
+   npx wrangler d1 migrations apply DB --local
+   ```
+
+4. 启动开发服务器：
+
+   ```bash
+   npm run dev
+   ```
+
+## 测试与 CI
 
 ```bash
-git clone <repository-url>
-cd cloudflare-auth
-npm install
+python -m compileall -q src
+python -m pytest -q
+npm run build:css
+npx wrangler d1 migrations apply DB --local --persist-to .wrangler/migration-check
 ```
 
-2. 复制环境变量模板并填入实际值：
+GitHub Actions 会执行 Python 编译、pytest、npm audit 和空本地 D1 migration。
+
+## 部署
+
+先迁移数据库，再部署 Worker：
 
 ```bash
-cp .dev.vars.example .dev.vars
-```
-
-`.dev.vars` 中需要配置：
-
-- `JWT_SECRET` — JWT 签名密钥（建议使用 `openssl rand -hex 32` 生成）
-- `GOOGLE_CLIENT_SECRET` — Google OAuth 2.0 客户端密钥
-
-3. 在 `wrangler.jsonc` 中配置 D1 数据库和 KV 命名空间的绑定 ID，以及 Google OAuth 客户端 ID。
-
-4. 启动本地开发服务器：
-
-```bash
-npm run dev
-```
-
-### 数据库初始化
-
-使用 Wrangler 执行迁移脚本初始化 D1 数据库：
-
-```bash
-# 本地开发数据库
-npx wrangler d1 execute cloudflare-auth-db --local --file=migrations/0001_init.sql
-npx wrangler d1 execute cloudflare-auth-db --local --file=migrations/0002_oauth_accounts_extend.sql
-npx wrangler d1 execute cloudflare-auth-db --local --file=migrations/0003_login_history.sql
-
-# 远程生产数据库
-npx wrangler d1 execute cloudflare-auth-db --remote --file=migrations/0001_init.sql
-npx wrangler d1 execute cloudflare-auth-db --remote --file=migrations/0002_oauth_accounts_extend.sql
-npx wrangler d1 execute cloudflare-auth-db --remote --file=migrations/0003_login_history.sql
-```
-
-### 部署
-
-配置 Cloudflare Secrets：
-
-```bash
-npx wrangler secret put JWT_SECRET
-npx wrangler secret put GOOGLE_CLIENT_SECRET
-```
-
-部署到 Cloudflare Workers：
-
-```bash
+npx wrangler d1 migrations apply DB --remote
 npx wrangler deploy
 ```
 
-或使用自动化部署脚本（包含配置还原与脱敏）：
+`wrangler.jsonc` 需要 D1 binding `DB`。安全状态不再使用 KV，因此不需要 `TOKEN_BLACKLIST`。
 
-```bash
-scripts\deploy.bat
-```
+可配置参数包括 JWT issuer/audience/TTL、PBKDF2 iterations、OAuth state/exchange TTL、验证码 TTL/冷却/最大尝试次数。所有 secret 只通过 `.dev.vars` 或 `wrangler secret` 提供。
 
-## 设计要点
+## 安全设计
 
-- **JWT 手动实现**：Pyodide 环境不支持 PyJWT，使用 `hashlib` + `hmac` + `base64` 实现 HS256 签名验证。
-- **PBKDF2 密码哈希**：Pyodide 不支持 bcrypt，采用 `hashlib.pbkdf2_hmac`（SHA-256）配合随机盐值。
-- **令牌黑名单**：基于 KV 存储，利用 TTL 自动清理过期条目。
-- **OAuth State 防护**：使用 KV 存储 OAuth state 参数，设置 5 分钟 TTL 防止 CSRF 攻击。
-- **D1 空值处理**：Pyodide 中 Python `None` 转为 JS `undefined`，D1 会拒绝该值，通过辅助函数统一转换为空字符串。
+- Access/refresh JWT 分别强制 `type`，并同时校验 `alg`、`iss`、`aud`。
+- Refresh token 只保存 SHA-256 hash；D1 batch 使用 nonce 条件更新并创建下一代 session。
+- Refresh token 重用会吊销整个 token family。
+- 验证码保存 SHA-256 hash，失败尝试和消费由同一条条件 SQL 原子更新。
+- OAuth state 和一次性 exchange code 由 D1 原子消费。
+- 未通过 provider 验证的邮箱不能自动绑定或登录已有账号。
+- 浏览器只持有 `HttpOnly`、`SameSite=Lax` Cookie，不保存 refresh token。
 
 ## 许可证
 

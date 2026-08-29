@@ -27,7 +27,14 @@ class JWTUtil:
         return base64.urlsafe_b64decode(s)
 
     @staticmethod
-    def create_token(payload: dict, secret: str, expires_minutes: int) -> str:
+    def create_token(
+        payload: dict,
+        secret: str,
+        expires_minutes: int,
+        *,
+        issuer: str | None = None,
+        audience: str | None = None,
+    ) -> str:
         """Generate a JWT token (HS256)."""
         header = {"alg": "HS256", "typ": "JWT"}
         now = int(time.time())
@@ -37,8 +44,14 @@ class JWTUtil:
             "exp": now + expires_minutes * 60,
             "jti": str(uuid.uuid4()),
         }
+        if issuer:
+            token_payload["iss"] = issuer
+        if audience:
+            token_payload["aud"] = audience
 
-        header_b64 = JWTUtil._b64url_encode(json.dumps(header, separators=(",", ":")).encode())
+        header_b64 = JWTUtil._b64url_encode(
+            json.dumps(header, separators=(",", ":"), sort_keys=True).encode()
+        )
         payload_b64 = JWTUtil._b64url_encode(json.dumps(token_payload, separators=(",", ":")).encode())
         signing_input = f"{header_b64}.{payload_b64}"
         signature = hmac.new(secret.encode(), signing_input.encode(), hashlib.sha256).digest()
@@ -46,7 +59,15 @@ class JWTUtil:
         return f"{signing_input}.{sig_b64}"
 
     @staticmethod
-    def decode_token(token: str, secret: str) -> dict:
+    def decode_token(
+        token: str,
+        secret: str,
+        *,
+        expected_type: str | None = None,
+        issuer: str | None = None,
+        audience: str | None = None,
+        algorithms: tuple[str, ...] = ("HS256",),
+    ) -> dict:
         """Decode and verify a JWT token. Raises JWTError or JWTExpiredError on failure."""
         try:
             parts = token.split(".")
@@ -54,6 +75,12 @@ class JWTUtil:
                 raise JWTError("令牌无效")
 
             header_b64, payload_b64, sig_b64 = parts
+            header = json.loads(JWTUtil._b64url_decode(header_b64))
+            if header.get("alg") not in algorithms or header.get("alg") != "HS256":
+                raise JWTError("令牌算法不支持")
+            if header.get("typ") not in (None, "JWT"):
+                raise JWTError("令牌无效")
+
             signing_input = f"{header_b64}.{payload_b64}"
             expected_sig = hmac.new(secret.encode(), signing_input.encode(), hashlib.sha256).digest()
             actual_sig = JWTUtil._b64url_decode(sig_b64)
@@ -62,9 +89,24 @@ class JWTUtil:
                 raise JWTError("令牌无效")
 
             payload = json.loads(JWTUtil._b64url_decode(payload_b64))
+            if not isinstance(payload, dict):
+                raise JWTError("令牌无效")
+            if expected_type and payload.get("type") != expected_type:
+                raise JWTError("令牌类型无效")
+            if issuer and payload.get("iss") != issuer:
+                raise JWTError("令牌签发者无效")
+            if audience:
+                audiences = payload.get("aud")
+                if isinstance(audiences, list):
+                    if audience not in audiences:
+                        raise JWTError("令牌受众无效")
+                elif audiences != audience:
+                    raise JWTError("令牌受众无效")
 
             if "exp" in payload and payload["exp"] < int(time.time()):
                 raise JWTExpiredError("令牌已过期")
+            if "nbf" in payload and payload["nbf"] > int(time.time()) + 5:
+                raise JWTError("令牌尚未生效")
 
             return payload
         except (JWTError, JWTExpiredError):

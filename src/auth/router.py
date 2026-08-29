@@ -1,7 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import Response
 
 import asgi
 from auth.dependencies import get_current_user
+from auth.email_verification_service import EmailVerificationService
 from auth.models import (
     LoginRequest,
     RefreshRequest,
@@ -12,6 +14,10 @@ from auth.models import (
 )
 from auth.service import AuthService
 from auth.email_verification_service import EmailVerificationService
+from auth.session_manager import SessionManager
+from core.context import read_request_info
+from core.settings import AppSettings
+from infrastructure.persistence.session_repository import SessionRepository
 from users.repository import UserRepository
 from users.login_history_repository import LoginHistoryRepository
 
@@ -19,55 +25,59 @@ auth_router = APIRouter(prefix="/auth", tags=["auth"])
 
 
 def _build_service(env) -> AuthService:
+    settings = AppSettings.from_env(env)
     repo = UserRepository(env.DB)
-    return AuthService(repo, env.TOKEN_BLACKLIST, env.JWT_SECRET)
+    sessions = SessionManager(repo, SessionRepository(env.DB), settings)
+    return AuthService(repo, sessions, settings)
 
 
-def _extract_request_info(request: Request, env=None) -> dict:
-    """Extract IP, geo info, and user-agent from the request."""
-    ip = request.headers.get("cf-connecting-ip")
-    user_agent = request.headers.get("user-agent")
-    # asgi 模块的 request_to_scope 不会将 cf 对象传入 ASGI scope，
-    # 因此通过 env._cf 获取（在 main.py 的 Default.fetch 中挂载）
-    cf = getattr(env, '_cf', None) if env else None
-    country = city = region = None
-    if cf:
-        def _get(obj, key):
-            try:
-                val = getattr(obj, key, None)
-                if val is None:
-                    return None
-                s = str(val)
-                return None if s in ("undefined", "null", "") else s
-            except Exception:
-                return None
-        country = _get(cf, "country")
-        city = _get(cf, "city")
-        region = _get(cf, "region")
-    return {"ip": ip, "country": country, "city": city, "region": region, "user_agent": user_agent}
+def _set_session_cookies(response: Response, tokens: dict, settings: AppSettings) -> None:
+    common = {"secure": settings.cookie_secure, "httponly": True, "samesite": "lax", "path": "/"}
+    response.set_cookie("access_token", tokens["access_token"], max_age=settings.access_token_ttl_minutes * 60, **common)
+    response.set_cookie("refresh_token", tokens["refresh_token"], max_age=settings.refresh_token_ttl_minutes * 60, **common)
+
+
+def _clear_session_cookies(response: Response, settings: AppSettings) -> None:
+    kwargs = {"secure": settings.cookie_secure, "httponly": True, "samesite": "lax", "path": "/", "expires": 0}
+    response.delete_cookie("access_token", **kwargs)
+    response.delete_cookie("refresh_token", **kwargs)
+
+
+async def _record_history(env, user_id: str, action: str, method: str | None) -> None:
+    try:
+        info = read_request_info()
+        await LoginHistoryRepository(env.DB).create_record(
+            user_id=user_id,
+            action=action,
+            method=method,
+            ip=info.get("ip"),
+            country=info.get("country"),
+            city=info.get("city"),
+            region=info.get("region"),
+            user_agent=info.get("user_agent"),
+        )
+    except Exception:
+        pass
 
 
 @auth_router.post("/register", response_model=UserResponse)
 async def register(body: RegisterRequest, env=asgi.env):
     # Verify email code first
-    ev_service = EmailVerificationService(env.TOKEN_BLACKLIST, env)
-    valid = await ev_service.verify_code(body.email, body.verification_code)
+    ev_service = EmailVerificationService(env, AppSettings.from_env(env))
+    valid = await ev_service.verify_and_consume(body.email, body.verification_code)
     if not valid:
         raise HTTPException(status_code=400, detail="验证码无效或已过期")
 
     service = _build_service(env)
     user = await service.register(body.username, body.email, body.password)
-
-    # Delete used code
-    await ev_service.delete_code(body.email)
     return user
 
 
 @auth_router.post("/send-verification-code")
 async def send_verification_code(body: SendVerificationCodeRequest, request: Request, env=asgi.env):
     ip = request.headers.get("cf-connecting-ip")
-    ev_service = EmailVerificationService(env.TOKEN_BLACKLIST, env)
-    await ev_service.send_verification_code(body.email, body.turnstile_token, ip, db=env.DB)
+    ev_service = EmailVerificationService(env, AppSettings.from_env(env))
+    await ev_service.send_verification_code(body.email, body.turnstile_token, ip)
     return {"detail": "验证码已发送"}
 
 
@@ -77,52 +87,41 @@ async def get_config(env=asgi.env):
 
 
 @auth_router.post("/login", response_model=TokenResponse)
-async def login(body: LoginRequest, request: Request, env=asgi.env):
+async def login(body: LoginRequest, request: Request, response: Response, env=asgi.env):
     service = _build_service(env)
-    tokens = await service.login(body.email, body.password)
-    # Record login history
-    info = _extract_request_info(request, env)
-    history_repo = LoginHistoryRepository(env.DB)
-    await history_repo.create_record(
-        user_id=tokens["user_id"],
-        action="login",
-        method="password",
-        ip=info["ip"],
-        country=info["country"],
-        city=info["city"],
-        region=info["region"],
-        user_agent=info["user_agent"],
+    tokens = await service.login(
+        body.email,
+        body.password,
+        {
+            **read_request_info(),
+            "ip": request.headers.get("cf-connecting-ip"),
+        },
     )
+    # Record login history
+    _set_session_cookies(response, tokens, AppSettings.from_env(env))
+    await _record_history(env, tokens["user_id"], "login", "password")
     return tokens
 
 
 @auth_router.post("/refresh", response_model=TokenResponse)
-async def refresh(body: RefreshRequest, env=asgi.env):
+async def refresh(request: Request, response: Response, body: RefreshRequest | None = None, env=asgi.env):
+    refresh_token = (body.refresh_token if body else None) or request.cookies.get("refresh_token")
+    if not refresh_token:
+        raise HTTPException(status_code=401, detail="未提供刷新令牌")
     service = _build_service(env)
-    tokens = await service.refresh_token(body.refresh_token)
+    tokens = await service.session_manager.rotate(refresh_token)
+    _set_session_cookies(response, tokens, AppSettings.from_env(env))
     return tokens
 
 
 @auth_router.post("/logout")
 async def logout(
-    body: RefreshRequest,
-    request: Request,
+    response: Response,
     env=asgi.env,
     current_user: dict = Depends(get_current_user),
 ):
     service = _build_service(env)
-    await service.logout(current_user["token"], body.refresh_token)
-    # Record logout history
-    info = _extract_request_info(request, env)
-    history_repo = LoginHistoryRepository(env.DB)
-    await history_repo.create_record(
-        user_id=current_user["id"],
-        action="logout",
-        method=None,
-        ip=info["ip"],
-        country=info["country"],
-        city=info["city"],
-        region=info["region"],
-        user_agent=info["user_agent"],
-    )
+    await service.session_manager.revoke_by_access_payload(current_user["payload"])
+    _clear_session_cookies(response, AppSettings.from_env(env))
+    await _record_history(env, current_user["id"], "logout", None)
     return {"detail": "已成功注销"}

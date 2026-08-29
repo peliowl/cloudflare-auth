@@ -3,7 +3,7 @@
 # .dev.vars is gitignored and will NOT be committed.
 
 # JWT signing secret — use a strong random string (e.g. openssl rand -hex 32)
-JWT_SECRET="your-jwt-secret-here"
+JWT_SECRET="replace-with-a-random-secret-of-at-least-32-characters"
 
 # Google OAuth 2.0 client secret — from Google Cloud Console > APIs & Services > Credentials
 GOOGLE_CLIENT_SECRET="your-google-client-secret-here"

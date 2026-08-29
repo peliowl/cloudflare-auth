@@ -6,7 +6,12 @@ from auth.models import RegisterRequest, LoginRequest, TokenResponse, UserRespon
 
 class TestRegisterRequest:
     def test_valid_registration(self):
-        req = RegisterRequest(username="alice", email="alice@example.com", password="password123")
+        req = RegisterRequest(
+            username="alice",
+            email="alice@example.com",
+            password="password123",
+            verification_code="123456",
+        )
         assert req.username == "alice"
         assert req.email == "alice@example.com"
         assert req.password == "password123"
@@ -17,7 +22,12 @@ class TestRegisterRequest:
 
     def test_password_min_length_boundary(self):
         # Exactly 8 chars should pass
-        req = RegisterRequest(username="alice", email="alice@example.com", password="12345678")
+        req = RegisterRequest(
+            username="alice",
+            email="alice@example.com",
+            password="12345678",
+            verification_code="123456",
+        )
         assert req.password == "12345678"
 
         # 7 chars should fail
@@ -29,7 +39,12 @@ class TestRegisterRequest:
             RegisterRequest(username="alice", email="not-an-email", password="password123")
 
     def test_email_normalized_to_lowercase(self):
-        req = RegisterRequest(username="alice", email="Alice@Example.COM", password="password123")
+        req = RegisterRequest(
+            username="alice",
+            email="Alice@Example.COM",
+            password="password123",
+            verification_code="123456",
+        )
         assert req.email == "alice@example.com"
 
     def test_empty_username_rejected(self):

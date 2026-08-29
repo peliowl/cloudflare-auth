@@ -20,7 +20,7 @@
 		"run_worker_first": [
 			"/auth/*",
 			"/users/*",
-			"/greet"
+			"/healthz"
 		]
 	},
 	"observability": {
@@ -31,12 +31,6 @@
 			"binding": "DB",
 			"database_name": "cloudflare-auth-db",
 			"database_id": "<your-d1-database-id>"
-		}
-	],
-	"kv_namespaces": [
-		{
-			"binding": "TOKEN_BLACKLIST",
-			"id": "<your-kv-namespace-id>"
 		}
 	],
 	"secrets": {
@@ -52,6 +46,16 @@
 		"OAUTH_REDIRECT_BASE_URL": "https://<your-domain>",
 		"TURNSTILE_SITE_KEY": "<your-turnstile-site-key>",
 		"RESEND_FROM_EMAIL": "noreply@<your-domain>",
-		"RESEND_TEMPLATE_ID": "<your-resend-template-id>"
+		"RESEND_TEMPLATE_ID": "<your-resend-template-id>",
+		"JWT_ISSUER": "cloudflare-auth",
+		"JWT_AUDIENCE": "cloudflare-auth-web",
+		"ACCESS_TOKEN_TTL_MINUTES": "15",
+		"REFRESH_TOKEN_TTL_DAYS": "7",
+		"PASSWORD_PBKDF2_ITERATIONS": "100000",
+		"OAUTH_STATE_TTL": "300",
+		"OAUTH_EXCHANGE_CODE_TTL": "60",
+		"EMAIL_CODE_TTL": "300",
+		"EMAIL_CODE_COOLDOWN": "60",
+		"EMAIL_CODE_MAX_ATTEMPTS": "5"
 	}
 }

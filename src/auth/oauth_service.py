@@ -1,243 +1,171 @@
-import json
+import base64
 import os
 import time
-import base64
 from urllib.parse import urlencode
 
-from fastapi import HTTPException
-
-from core.config import (
-    ACCESS_TOKEN_EXPIRE_MINUTES,
-    REFRESH_TOKEN_EXPIRE_MINUTES,
-    OAUTH_PROVIDERS,
-    OAUTH_STATE_TTL,
-)
-from core.jwt_utils import JWTUtil
+from auth.session_manager import SessionManager
+from core.errors import OAuthProviderError, OAuthStateInvalid, UnverifiedOAuthEmail
+from core.settings import AppSettings, OAuthProviderConfig
+from infrastructure.persistence.security_state_repository import SecurityStateRepository
 from users.repository import UserRepository
 
 
 class OAuthService:
-    def __init__(self, user_repo: UserRepository, kv, jwt_secret: str, env):
-        self.user_repo = user_repo
-        self.kv = kv
-        self.jwt_secret = jwt_secret
+    def __init__(
+        self,
+        env,
+        user_repo: UserRepository,
+        state_repo: SecurityStateRepository,
+        session_manager: SessionManager,
+        settings: AppSettings,
+    ):
         self.env = env
+        self.user_repo = user_repo
+        self.state_repo = state_repo
+        self.session_manager = session_manager
+        self.settings = settings
 
     async def get_authorization_url(self, provider: str, redirect_uri: str) -> str:
-        """Generate OAuth authorization URL with state stored in KV.
-        Returns the full authorization URL to redirect the user to."""
-        if provider not in OAUTH_PROVIDERS:
-            raise HTTPException(status_code=400, detail="不支持的登录方式")
-
-        config = OAUTH_PROVIDERS[provider]
-        state = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode("ascii")
-
-        # Build KV value - store provider info
-        kv_data = {"provider": provider, "created_at": int(time.time())}
-
+        config = self._config(provider)
+        state_id = await self.state_repo.create(
+            purpose=SecurityStateRepository.PURPOSE_OAUTH_STATE,
+            provider=provider,
+            payload={"redirect_uri": redirect_uri},
+            ttl_seconds=self.settings.oauth_state_ttl_seconds,
+        )
         params = {
-            "client_id": self._get_client_id(provider),
+            "client_id": self._client_id(config),
             "redirect_uri": redirect_uri,
             "response_type": "code",
-            "scope": config["scope"],
-            "state": state,
+            "scope": config.scope,
+            "state": state_id,
             "prompt": "select_account",
         }
+        return f"{config.authorize_url}?{urlencode(params)}"
 
-        # Store state in KV with TTL
-        await self.kv.put(
-            f"oauth_state:{state}",
-            json.dumps(kv_data),
-            expiration_ttl=OAUTH_STATE_TTL,
+    async def handle_callback(
+        self,
+        provider: str,
+        code: str,
+        state: str,
+        redirect_uri: str,
+        *,
+        user_agent: str | None = None,
+        ip: str | None = None,
+    ) -> dict:
+        config = self._config(provider)
+        state_data = await self.state_repo.consume(
+            purpose=SecurityStateRepository.PURPOSE_OAUTH_STATE,
+            state_id=state,
+            provider=provider,
         )
+        if not state_data:
+            raise OAuthStateInvalid()
 
-        authorization_url = f"{config['authorize_url']}?{urlencode(params)}"
-        return authorization_url
+        token_data = await self._exchange_code(config, code, redirect_uri)
+        user_info = await self._get_user_info(provider, config, token_data["access_token"])
+        if not user_info["email_verified"]:
+            raise UnverifiedOAuthEmail()
 
-    async def handle_callback(self, provider: str, code: str, state: str, redirect_uri: str) -> dict:
-        """Handle OAuth callback: verify state -> exchange code -> get user info -> find/create user -> return JWT tokens."""
-        if provider not in OAUTH_PROVIDERS:
-            raise HTTPException(status_code=400, detail="不支持的登录方式")
-
-        # Verify state from KV
-        state_data_raw = await self.kv.get(f"oauth_state:{state}")
-        if state_data_raw is None or not state_data_raw:
-            raise HTTPException(status_code=400, detail="授权请求无效或已过期")
-
-        try:
-            state_data_str = str(state_data_raw)
-            state_data = json.loads(state_data_str)
-        except Exception:
-            raise HTTPException(status_code=400, detail="授权请求无效或已过期")
-
-        if state_data.get("provider") != provider:
-            raise HTTPException(status_code=400, detail="授权请求无效或已过期")
-
-        # Delete used state to prevent replay
-        await self.kv.delete(f"oauth_state:{state}")
-
-        # Exchange code for access token
-        token_data = await self._exchange_code(provider, code, redirect_uri)
-        oauth_access_token = token_data["access_token"]
-        oauth_expires_in = token_data["expires_in"]  # seconds, typically 3600 for Google
-
-        # Get user info from provider
-        user_info = await self._get_user_info(provider, oauth_access_token)
-
-        # Calculate access_token_expires_at from expires_in
-        access_token_expires_at = None
-        if oauth_expires_in:
-            access_token_expires_at = time.strftime(
-                "%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(time.time()) + oauth_expires_in)
+        expires_at = None
+        if token_data.get("expires_in"):
+            expires_at = time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ",
+                time.gmtime(int(time.time()) + int(token_data["expires_in"])),
             )
 
-        # Find or create user
         user = await self._find_or_create_user(
-            provider,
-            user_info["provider_user_id"],
-            user_info["email"],
-            user_info["name"],
-            user_info.get("avatar_url"),
-            access_token_expires_at,
+            provider=provider,
+            provider_user_id=user_info["provider_user_id"],
+            email=user_info["email"],
+            name=user_info["name"],
+            avatar_url=user_info.get("avatar_url"),
+            access_token_expires_at=expires_at,
         )
+        tokens = await self.session_manager.issue(
+            user,
+            user_agent=user_agent,
+            ip=ip,
+        )
+        return {**tokens, "user_id": str(user["id"])}
 
-        # Use Google's expires_in for access_token expiration (default to system config if not available)
-        access_expire_minutes = ACCESS_TOKEN_EXPIRE_MINUTES
-        if oauth_expires_in:
-            access_expire_minutes = oauth_expires_in // 60  # Convert seconds to minutes
-
-        # Generate JWT tokens
-        access_payload = {
-            "sub": user["id"],
-            "username": user["username"],
-            "role": user["role"],
-            "type": "access",
-        }
-        access_token = JWTUtil.create_token(access_payload, self.jwt_secret, access_expire_minutes)
-
-        refresh_payload = {
-            "sub": user["id"],
-            "username": user["username"],
-            "role": user["role"],
-            "type": "refresh",
-        }
-        refresh_token = JWTUtil.create_token(refresh_payload, self.jwt_secret, REFRESH_TOKEN_EXPIRE_MINUTES)
-
-        return {
-            "access_token": access_token,
-            "refresh_token": refresh_token,
-            "token_type": "bearer",
-            "user_id": user["id"],
-        }
-
-    async def _exchange_code(self, provider: str, code: str, redirect_uri: str) -> dict:
-        """Exchange authorization code for access token using fetch API.
-        Returns dict with access_token and expires_in."""
-        from js import fetch, Headers
-
-        config = OAUTH_PROVIDERS[provider]
-        token_url = config["token_url"]
-
-        body_params = {
-            "grant_type": "authorization_code",
-            "code": code,
-            "redirect_uri": redirect_uri,
-            "client_id": self._get_client_id(provider),
-            "client_secret": self._get_client_secret(provider),
-        }
+    async def _exchange_code(self, config: OAuthProviderConfig, code: str, redirect_uri: str) -> dict:
+        from js import Headers
 
         headers = Headers.new()
         headers.set("Content-Type", "application/x-www-form-urlencoded")
         headers.set("Accept", "application/json")
-
-        response = await fetch(
-            token_url,
-            method="POST",
-            headers=headers,
-            body=urlencode(body_params),
-        )
-
-        if not response.ok:
-            raise HTTPException(status_code=502, detail="第三方登录服务暂时不可用")
-
-        data = await response.json()
-        access_token = data.access_token
+        body = urlencode({
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": redirect_uri,
+            "client_id": self._client_id(config),
+            "client_secret": self._client_secret(config),
+        })
+        data = await self._request_json(config.token_url, method="POST", headers=headers, body=body)
+        access_token = self._attr(data, "access_token")
         if not access_token:
-            raise HTTPException(status_code=502, detail="第三方登录服务暂时不可用")
-
-        # Extract expires_in (Google typically returns 3600 seconds = 1 hour)
-        expires_in = None
+            raise OAuthProviderError()
+        expires_in = self._attr(data, "expires_in")
         try:
-            raw = data.expires_in
-            if raw is not None and str(raw) not in ("undefined", "null", ""):
-                expires_in = int(str(raw))
-        except Exception:
-            pass
+            expires_value = int(expires_in) if expires_in else None
+        except (TypeError, ValueError):
+            expires_value = None
+        return {"access_token": access_token, "expires_in": expires_value}
 
-        return {"access_token": str(access_token), "expires_in": expires_in}
-
-    async def _get_user_info(self, provider: str, access_token: str) -> dict:
-        """Fetch user info (email, name) from OAuth provider."""
-        from js import fetch, Headers
-
-        config = OAUTH_PROVIDERS[provider]
-        userinfo_url = config["userinfo_url"]
+    async def _get_user_info(self, provider: str, config: OAuthProviderConfig, access_token: str) -> dict:
+        from js import Headers
 
         headers = Headers.new()
         headers.set("Authorization", f"Bearer {access_token}")
         headers.set("Accept", "application/json")
+        data = await self._request_json(config.userinfo_url, method="GET", headers=headers)
 
-        response = await fetch(userinfo_url, method="GET", headers=headers)
+        email = self._attr(data, "email")
+        provider_user_id = self._attr(data, "id") or self._attr(data, "sub")
+        if not email or not provider_user_id:
+            raise OAuthProviderError("第三方账号缺少必需信息")
 
-        if not response.ok:
-            raise HTTPException(status_code=502, detail="无法获取第三方账号信息")
+        verified_raw = self._attr(data, "email_verified") or self._attr(data, "verified_email")
+        email_verified = str(verified_raw).lower() in {"1", "true", "yes"}
+        if config.email_verified_required and not email_verified:
+            raise UnverifiedOAuthEmail()
+        name = self._attr(data, "name") or email.split("@")[0]
+        avatar_url = self._https_avatar(self._attr(data, "picture"))
+        _ = provider
+        return {
+            "email": email.lower(),
+            "email_verified": email_verified,
+            "name": name,
+            "provider_user_id": provider_user_id,
+            "avatar_url": avatar_url,
+        }
 
-        data = await response.json()
-
-        if provider == "google":
-            # Extract avatar URL (picture field from Google)
-            avatar_url = None
-            try:
-                raw = data.picture
-                if raw is not None and str(raw) not in ("undefined", "null", ""):
-                    avatar_url = str(raw)
-            except Exception:
-                pass
-
-            return {
-                "email": str(data.email),
-                "name": str(data.name or data.email.split("@")[0]),
-                "provider_user_id": str(data.id),
-                "avatar_url": avatar_url,
-            }
-
-        raise HTTPException(status_code=400, detail="不支持的登录方式")
-
-    async def _find_or_create_user(self, provider: str, provider_user_id: str, email: str, name: str,
-                                    avatar_url: str = None, access_token_expires_at: str = None) -> dict:
-        """Find existing user by OAuth account or email, or create a new one."""
-        # Check if OAuth account already exists
+    async def _find_or_create_user(
+        self,
+        *,
+        provider: str,
+        provider_user_id: str,
+        email: str,
+        name: str,
+        avatar_url: str | None,
+        access_token_expires_at: str | None,
+    ) -> dict:
         existing_oauth = await self.user_repo.get_oauth_account(provider, provider_user_id)
         if existing_oauth:
-            # Update OAuth account info on each login
             await self.user_repo.update_oauth_account(
-                provider, provider_user_id,
+                provider,
+                provider_user_id,
                 provider_email=email,
                 provider_name=name,
                 provider_avatar_url=avatar_url,
                 access_token_expires_at=access_token_expires_at,
             )
-            return {
-                "id": existing_oauth["id"],
-                "username": existing_oauth["username"],
-                "email": existing_oauth["email"],
-                "role": existing_oauth["role"],
-            }
+            return existing_oauth
 
-        # Check if a user with this email already exists
         existing_user = await self.user_repo.get_by_email(email)
         if existing_user:
-            # Link OAuth account to existing user
+            # The caller has already rejected unverified provider emails.
             await self.user_repo.create_oauth_account(
                 existing_user["id"], provider, provider_user_id,
                 provider_email=email,
@@ -245,45 +173,69 @@ class OAuthService:
                 provider_avatar_url=avatar_url,
                 access_token_expires_at=access_token_expires_at,
             )
-            return {
-                "id": existing_user["id"],
-                "username": existing_user["username"],
-                "email": existing_user["email"],
-                "role": existing_user["role"],
-            }
+            return existing_user
 
-        # Create new user without password
-        # Ensure username uniqueness by appending random suffix if needed
         username = name
-        existing_name = await self.user_repo.get_by_username(username)
-        if existing_name:
-            suffix = base64.urlsafe_b64encode(os.urandom(4)).rstrip(b"=").decode("ascii")
+        if await self.user_repo.get_by_username(username):
+            suffix = base64.urlsafe_b64encode(os.urandom(6)).rstrip(b"=").decode("ascii")
             username = f"{name}_{suffix}"
-
-        user = await self.user_repo.create_user_without_password(username, email)
-
-        # Link OAuth account
-        await self.user_repo.create_oauth_account(
-            user["id"], provider, provider_user_id,
+        return await self.user_repo.create_user_with_oauth(
+            username=username,
+            email=email,
+            provider=provider,
+            provider_user_id=provider_user_id,
             provider_email=email,
             provider_name=name,
             provider_avatar_url=avatar_url,
             access_token_expires_at=access_token_expires_at,
         )
 
-        return {
-            "id": user["id"],
-            "username": user["username"],
-            "email": user["email"],
-            "role": user["role"],
-        }
+    async def _request_json(self, url: str, *, method: str, headers, body: str | None = None):
+        from js import fetch
 
-    def _get_client_id(self, provider: str) -> str:
-        if provider == "google":
-            return str(self.env.GOOGLE_CLIENT_ID)
-        return ""
+        try:
+            response = await fetch(url, method=method, headers=headers, body=body)
+            if not response.ok:
+                raise OAuthProviderError()
+            return await response.json()
+        except OAuthProviderError:
+            raise
+        except Exception as exc:
+            raise OAuthProviderError() from exc
 
-    def _get_client_secret(self, provider: str) -> str:
-        if provider == "google":
-            return str(self.env.GOOGLE_CLIENT_SECRET)
-        return ""
+    @staticmethod
+    def _attr(obj, key: str) -> str | None:
+        try:
+            value = getattr(obj, key, None)
+            if value is None:
+                return None
+            text = str(value)
+            return None if text in {"undefined", "null", ""} else text
+        except Exception:
+            return None
+
+    @staticmethod
+    def _https_avatar(url: str | None) -> str | None:
+        if not url or not url.startswith("https://"):
+            return None
+        allowed = (".googleusercontent.com", "lh3.google.com")
+        from urllib.parse import urlparse
+
+        host = urlparse(url).hostname or ""
+        return url if host == "lh3.google.com" or host.endswith(".googleusercontent.com") else None
+
+    def _config(self, provider: str) -> OAuthProviderConfig:
+        try:
+            return self.settings.oauth_providers[provider]
+        except KeyError as exc:
+            raise OAuthProviderError("不支持的登录方式") from exc
+
+    def _client_id(self, config: OAuthProviderConfig) -> str:
+        from core.settings import _optional
+
+        return _optional(self.env, config.client_id_var, "")
+
+    def _client_secret(self, config: OAuthProviderConfig) -> str:
+        from core.settings import _optional
+
+        return _optional(self.env, config.client_secret_var, "")

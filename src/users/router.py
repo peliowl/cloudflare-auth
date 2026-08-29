@@ -3,7 +3,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 import asgi
 from auth.dependencies import get_current_user
 from auth.models import UserResponse, GeoResponse, UserDetailResponse, SetPasswordRequest, OAuthAccountInfo, LoginHistoryResponse, LoginHistoryRecord
+from core.context import read_request_info
 from core.password import PasswordHasher
+from core.settings import AppSettings
 from users.repository import UserRepository
 from users.login_history_repository import LoginHistoryRepository
 
@@ -32,39 +34,14 @@ async def get_my_geo(request: Request, current_user: dict = Depends(get_current_
     """获取当前用户的 IP 地址和地理位置信息"""
     ip = request.headers.get("cf-connecting-ip", "unknown")
 
-    # asgi 模块的 request_to_scope 不会将 cf 对象传入 ASGI scope，
-    # 因此通过 env._cf 获取（在 main.py 的 Default.fetch 中挂载）
-    cf = getattr(env, '_cf', None)
+    info = read_request_info()
 
-    country = None
-    city = None
-    region = None
+    country = info.get("country")
+    city = info.get("city")
+    region = info.get("region")
     latitude = None
     longitude = None
     timezone = None
-
-    if cf:
-        # cf 是 Pyodide 中的 JS 代理对象，使用属性访问读取字段
-        # 对于 JS undefined 值，转换为 Python None
-        def _get(obj, key):
-            try:
-                val = getattr(obj, key, None)
-                # JS undefined/null 在 Pyodide 中可能表现为特殊值
-                if val is None:
-                    return None
-                s = str(val)
-                if s in ("undefined", "null", ""):
-                    return None
-                return s
-            except Exception:
-                return None
-
-        country = _get(cf, "country")
-        city = _get(cf, "city")
-        region = _get(cf, "region")
-        latitude = _get(cf, "latitude")
-        longitude = _get(cf, "longitude")
-        timezone = _get(cf, "timezone")
 
     return GeoResponse(
         ip=ip,
@@ -120,7 +97,7 @@ async def set_password(body: SetPasswordRequest, current_user: dict = Depends(ge
     if user.get("password_hash"):
         raise HTTPException(status_code=409, detail="密码已设置，不可重复操作")
 
-    password_hash = PasswordHasher.hash_password(body.password)
+    password_hash = PasswordHasher.hash_password(body.password, AppSettings.from_env(env).password_iterations)
     await repo.update_password(current_user["id"], password_hash)
     return {"detail": "密码设置成功"}
 

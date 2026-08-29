@@ -31,12 +31,6 @@ function onloadTurnstileCallback() {
 }
 
 (function () {
-    // 已登录用户重定向到首页
-    if (localStorage.getItem('access_token')) {
-        window.location.replace('/');
-        return;
-    }
-
     // 加载 Turnstile site key
     fetch('/auth/config')
         .then(function (res) { return res.json(); })
@@ -56,6 +50,7 @@ function onloadTurnstileCallback() {
 
         fetch('/auth/send-verification-code', {
             method: 'POST',
+            credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ email: _sendCodeEmail, turnstile_token: turnstileToken })
         })
@@ -148,6 +143,7 @@ function onloadTurnstileCallback() {
 
         fetch('/auth/register', {
             method: 'POST',
+            credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ username: username, email: email, password: password, verification_code: verificationCode })
         })

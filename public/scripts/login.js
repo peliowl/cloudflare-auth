@@ -3,12 +3,6 @@
  * 职责：表单交互、API 调用、路由跳转
  */
 (function () {
-    // 已登录用户重定向到首页
-    if (localStorage.getItem('access_token')) {
-        window.location.replace('/');
-        return;
-    }
-
     var form = document.getElementById('login-form');
     var submitBtn = document.getElementById('submit-btn');
 
@@ -19,7 +13,11 @@
         var errorMessages = {
             'access_denied': '您已取消第三方登录授权',
             'oauth_failed': '第三方登录失败，请稍后重试',
-            'invalid_state': '授权请求无效或已过期，请重新登录'
+            'invalid_state': '授权请求无效或已过期，请重新登录',
+            'unsupported_provider': '不支持的登录方式',
+            'invalid_request': '授权请求无效或已过期，请重新登录',
+            'oauth_state_invalid': '授权请求无效或已过期，请重新登录',
+            'oauth_email_unverified': '第三方邮箱未验证，无法用于登录'
         };
         showAlert(errorMessages[errorParam] || '登录出错，请重试', 'error');
     }
@@ -35,6 +33,7 @@
 
         fetch('/auth/login', {
             method: 'POST',
+            credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ email: email, password: password })
         })
@@ -46,8 +45,10 @@
         .then(function (result) {
             if (!result.ok) {
                 var msg = '登录失败，请稍后重试';
-                var data = result.data;
-                if (typeof data === 'string') {
+        var data = result.data;
+                if (data && data.error && data.error.message) {
+                    msg = data.error.message;
+                } else if (typeof data === 'string') {
                     msg = data;
                 } else if (typeof data.detail === 'string') {
                     msg = data.detail;
@@ -62,8 +63,6 @@
                 return;
             }
 
-            localStorage.setItem('access_token', result.data.access_token);
-            localStorage.setItem('refresh_token', result.data.refresh_token);
             window.location.replace('/');
         })
         .catch(function () {

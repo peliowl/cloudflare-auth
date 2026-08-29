@@ -3,36 +3,18 @@
  * 职责：认证检查、数据加载、Tab 切换、设置密码、退出登录
  */
 (function () {
-    var accessToken = localStorage.getItem('access_token');
-    var refreshToken = localStorage.getItem('refresh_token');
-
-    if (!accessToken) {
-        window.location.replace('/login.html');
-        return;
-    }
-
     var redirecting = false;
     var userDetail = null;
 
     function handle401() {
         if (redirecting) return;
         redirecting = true;
-        localStorage.removeItem('access_token');
-        localStorage.removeItem('refresh_token');
         window.location.replace('/login.html');
     }
 
     function authFetch(url, options) {
-        var opts = Object.assign({
-            headers: {
-                'Authorization': 'Bearer ' + accessToken,
-                'Accept': 'application/json'
-            }
-        }, options || {});
-        if (options && options.headers) {
-            opts.headers = Object.assign({}, opts.headers, options.headers);
-            opts.headers['Authorization'] = 'Bearer ' + accessToken;
-        }
+        var opts = Object.assign({ credentials: 'same-origin' }, options || {});
+        opts.headers = Object.assign({ 'Accept': 'application/json' }, (options && options.headers) || {});
         return fetch(url, opts).then(function (res) {
             if (res.status === 401) {
                 handle401();
@@ -40,7 +22,7 @@
             }
             if (!res.ok) {
                 return res.json().catch(function () { return {}; }).then(function (data) {
-                    throw new Error(data.detail || 'request_failed');
+                    throw new Error((data.error && data.error.message) || data.detail || 'request_failed');
                 });
             }
             return res.json();
@@ -64,50 +46,87 @@
         });
     }
 
+    function isAllowedAvatar(url) {
+        try {
+            var parsed = new URL(url);
+            return parsed.protocol === 'https:' && (
+                parsed.hostname === 'lh3.google.com' ||
+                parsed.hostname.endsWith('.googleusercontent.com')
+            );
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function createAvatar(url, className) {
+        if (!url || !isAllowedAvatar(url)) return null;
+        var img = document.createElement('img');
+        img.src = url;
+        img.alt = 'avatar';
+        img.className = className;
+        img.referrerPolicy = 'no-referrer';
+        return img;
+    }
+
     /* ---- 渲染头像 ---- */
     function renderHeaderAvatar(detail) {
         var container = document.getElementById('header-avatar');
+        container.textContent = '';
         var avatarUrl = null;
-        if (detail.oauth_accounts && detail.oauth_accounts.length > 0) {
-            for (var i = 0; i < detail.oauth_accounts.length; i++) {
-                if (detail.oauth_accounts[i].provider_avatar_url) {
-                    avatarUrl = detail.oauth_accounts[i].provider_avatar_url;
-                    break;
-                }
-            }
-        }
-        if (avatarUrl) {
-            container.innerHTML = '<img src="' + avatarUrl + '" alt="avatar" class="m-avatar" referrerpolicy="no-referrer">';
+        (detail.oauth_accounts || []).forEach(function (account) {
+            avatarUrl = avatarUrl || account.provider_avatar_url;
+        });
+        var image = createAvatar(avatarUrl, 'm-avatar');
+        if (image) {
+            container.appendChild(image);
         } else {
-            var initial = (detail.username || '?').charAt(0).toUpperCase();
-            container.innerHTML = '<div class="m-avatar-placeholder">' + initial + '</div>';
+            var placeholder = document.createElement('div');
+            placeholder.className = 'm-avatar-placeholder';
+            placeholder.textContent = (detail.username || '?').charAt(0).toUpperCase();
+            container.appendChild(placeholder);
         }
     }
 
     /* ---- 渲染 OAuth 账号 ---- */
     function renderOAuthAccounts(accounts) {
         var container = document.getElementById('oauth-accounts');
+        container.textContent = '';
         if (!accounts || accounts.length === 0) {
-            container.innerHTML = '<p class="text-sm text-slate-400 py-3">暂无关联的第三方账号</p>';
+            var empty = document.createElement('p');
+            empty.className = 'text-sm text-slate-400 py-3';
+            empty.textContent = '暂无关联的第三方账号';
+            container.appendChild(empty);
             return;
         }
-        container.innerHTML = '';
         accounts.forEach(function (oa) {
             var row = document.createElement('div');
             row.className = 'flex items-center gap-3 py-3';
             var providerLabel = oa.provider === 'google' ? 'Google' : oa.provider;
-            var avatarHtml = '';
-            if (oa.provider_avatar_url) {
-                avatarHtml = '<img src="' + oa.provider_avatar_url + '" alt="avatar" class="w-10 h-10 rounded-full object-cover flex-shrink-0" referrerpolicy="no-referrer">';
+            var image = createAvatar(oa.provider_avatar_url, 'w-10 h-10 rounded-full object-cover flex-shrink-0');
+            if (image) {
+                row.appendChild(image);
             } else {
-                avatarHtml = '<div class="w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center flex-shrink-0"><svg class="w-5 h-5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg></div>';
+                var placeholder = document.createElement('div');
+                placeholder.className = 'w-10 h-10 rounded-full bg-slate-100';
+                row.appendChild(placeholder);
             }
-            row.innerHTML = avatarHtml +
-                '<div class="min-w-0 flex-1">' +
-                '<div class="text-sm font-medium text-slate-900 truncate">' + (oa.provider_name || providerLabel) + '</div>' +
-                '<div class="text-xs text-slate-400 truncate">' + (oa.provider_email || '-') + '</div>' +
-                '</div>' +
-                '<span class="text-xs text-slate-400 flex-shrink-0">' + providerLabel + '</span>';
+
+            var details = document.createElement('div');
+            details.className = 'min-w-0 flex-1';
+            var name = document.createElement('div');
+            name.className = 'text-sm font-medium text-slate-900 truncate';
+            name.textContent = oa.provider_name || providerLabel;
+            var email = document.createElement('div');
+            email.className = 'text-xs text-slate-400 truncate';
+            email.textContent = oa.provider_email || '-';
+            details.appendChild(name);
+            details.appendChild(email);
+
+            var badge = document.createElement('span');
+            badge.className = 'text-xs text-slate-400 flex-shrink-0';
+            badge.textContent = providerLabel;
+            row.appendChild(details);
+            row.appendChild(badge);
             container.appendChild(row);
         });
     }
@@ -232,16 +251,12 @@
         btn.textContent = '退出中...';
         fetch('/auth/logout', {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': 'Bearer ' + accessToken
-            },
-            body: JSON.stringify({ access_token: accessToken, refresh_token: refreshToken })
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}'
         })
         .catch(function () {})
         .finally(function () {
-            localStorage.removeItem('access_token');
-            localStorage.removeItem('refresh_token');
             window.location.replace('/login.html');
         });
     });
