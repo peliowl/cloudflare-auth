@@ -135,7 +135,7 @@ uv pip install --no-build `
   --target "python_modules" `
   --python-platform wasm32-pyodide2024 `
   --python-version 3.13 `
-  "fastapi==0.135.3" "pydantic==2.10.6" "starlette==0.45.3" `
+  "fastapi==0.135.3" "pydantic==2.10.6" "starlette==1.0.0" `
   anyio annotated-types typing-extensions typing-inspection annotated-doc idna `
   --extra-index-url "https://index.pyodide.org/0.28.3" `
   --index-strategy unsafe-best-match `
@@ -242,16 +242,18 @@ TypeError: Router.__init__() got an unexpected keyword argument 'on_startup'
 uv pip install --no-deps `
   "fastapi==0.135.3" `
   "pydantic==2.10.6" `
-  "starlette==0.45.3"
+  "starlette==1.0.0"
 ```
 
-FastAPI 0.135.3 依赖 `starlette>=0.40.0,<0.46.0`，与 `starlette==0.45.3` 兼容。
+FastAPI 0.135.3 已适配 Starlette 1.0.0（Starlette 1.0 移除了 `on_startup`/`on_shutdown`，FastAPI 0.135.3 内部改用 `lifespan`），二者兼容，且与 `uv.lock` 锁定版本一致。
 
 ---
 
 ## 完整部署流程（推荐）
 
 综合以上所有问题的解决方案，在 Windows 上部署 Cloudflare Python Workers 的完整流程如下：
+
+> **快捷方式**：步骤 2-3 已封装为 `scripts\sync-python-modules.ps1`，可直接运行该脚本生成 `python_modules/`，再执行步骤 4 部署。
 
 ```powershell
 # 1. 确保 wrangler.jsonc 中无非 ASCII 字符（中文注释改为英文）
@@ -262,7 +264,7 @@ uv pip install --no-build `
   --target python_modules `
   --python-platform wasm32-pyodide2024 `
   --python-version 3.13 `
-  "fastapi==0.135.3" "pydantic==2.10.6" "starlette==0.45.3" `
+  "fastapi==0.135.3" "pydantic==2.10.6" "starlette==1.0.0" `
   anyio annotated-types typing-extensions typing-inspection annotated-doc idna `
   --extra-index-url "https://index.pyodide.org/0.28.3" `
   --index-strategy unsafe-best-match `

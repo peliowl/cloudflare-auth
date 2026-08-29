@@ -30,7 +30,7 @@
 			"database_id": "fb8e2c72-ba2a-429e-a01e-1a31a23eeeb8"
 		}
 	],
-	// Declare required secrets — deploy will fail if these are not set via `wrangler secret put`.
+	// Declare required secrets - deploy will fail if these are not set via `wrangler secret put`.
 	// e.g.: npx wrangler secret put JWT_SECRET
 	//       npx wrangler secret put GOOGLE_CLIENT_SECRET
 	// For local development, create a `.dev.vars` file (see `.dev.vars.example`).

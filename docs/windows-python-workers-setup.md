@@ -12,6 +12,7 @@ ModuleNotFoundError: No module named 'python'
 根本原因：`pywrangler` 内部调用 `uv venv` 创建 Pyodide 虚拟环境时，`uv` 尝试查询 Pyodide 的 wasm `python.exe`（实际是一个 Node.js 脚本），但该解释器无法像普通 CPython 一样被 `uv` 查询，导致虚拟环境创建失败。
 
 Cloudflare 官方 changelog 提到 Windows 支持需要 `workers-py >= 1.72.0`，但截至目前 PyPI 上最新版本为 `1.9.2`，该修复尚未发布。
+（截至 2026-08，PyPI 最新为 `1.17.0`，含 1.16.5/1.16.6 的 Windows 路径修复，但 `pywrangler sync` 仍因 `uv` 无法查询 Pyodide wasm 解释器而失败。）
 
 ## 前置条件
 
@@ -21,6 +22,18 @@ Cloudflare 官方 changelog 提到 Windows 支持需要 `workers-py >= 1.72.0`�
 - workers-py（`uv add --dev workers-py workers-runtime-sdk`）
 
 ## 解决步骤
+
+> **推荐做法**：直接运行 `scripts\sync-python-modules.ps1`（见下文步骤 0），它会自动完成步骤 3-5 的全部 workaround。以下步骤 1-5 保留为手动参考与原理说明。
+
+### 0. 一键生成 python_modules（推荐）
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\sync-python-modules.ps1
+```
+
+该脚本会：安装 9 个纯 Python 依赖到 `python_modules/`（按 `uv.lock` 锁定版本），从 jsDelivr CDN 下载 Pyodide wasm 版 `pydantic_core`（cp313 / pyodide_2025_0）并解压，最后校验 `.so` 存在且无原生 `.pyd` 残留。生成后即可直接 `scripts\dev.bat` 或 `npx wrangler dev`。
+
+> 注：在 `uv` 支持 `pyodide_2025_0` 平台标签之前，手动 vendor 仍是 Windows 上唯一可行方案。
 
 ### 1. 代码结构
 
