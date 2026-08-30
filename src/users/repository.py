@@ -46,6 +46,7 @@ class UserRepository:
         provider: str,
         provider_user_id: str,
         provider_email: str | None = None,
+        provider_username: str | None = None,
         provider_name: str | None = None,
         provider_avatar_url: str | None = None,
         access_token_expires_at: str | None = None,
@@ -60,14 +61,16 @@ class UserRepository:
             ).bind(user_id, username, email, role),
             self.db.prepare(
                 "INSERT INTO oauth_accounts "
-                "(id, user_id, provider, provider_user_id, provider_email, provider_name, "
-                "provider_avatar_url, access_token_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                "(id, user_id, provider, provider_user_id, provider_email, provider_username, "
+                "provider_name, provider_avatar_url, access_token_expires_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
             ).bind(
                 oauth_id,
                 user_id,
                 provider,
                 provider_user_id,
                 _d1_val(provider_email),
+                _d1_val(provider_username),
                 _d1_val(provider_name),
                 _d1_val(provider_avatar_url),
                 _d1_val(access_token_expires_at),
@@ -100,6 +103,7 @@ class UserRepository:
         """Find OAuth account by provider and provider user ID, joined with user data."""
         result = await self.db.prepare(
             "SELECT oa.id as oauth_id, oa.user_id, oa.provider, oa.provider_user_id, "
+            "oa.provider_username, "
             "u.id AS user_id, u.username, u.email, u.role, u.created_at "
             "FROM oauth_accounts oa JOIN users u ON oa.user_id = u.id "
             "WHERE oa.provider = ? AND oa.provider_user_id = ? LIMIT 1"
@@ -110,31 +114,36 @@ class UserRepository:
         return {
             "id": row["user_id"],
             "username": row["username"],
+            "provider_username": row.get("provider_username"),
             "email": row["email"],
             "role": row["role"],
         }
 
     async def create_oauth_account(self, user_id: str, provider: str, provider_user_id: str,
-                                    provider_email: str = None, provider_name: str = None,
+                                    provider_email: str = None, provider_username: str = None,
+                                    provider_name: str = None,
                                     provider_avatar_url: str = None, access_token_expires_at: str = None) -> None:
         """Create an OAuth account link with detailed provider info."""
         oauth_id = str(uuid.uuid4())
         await self.db.prepare(
-            "INSERT INTO oauth_accounts (id, user_id, provider, provider_user_id, provider_email, provider_name, provider_avatar_url, access_token_expires_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            "INSERT INTO oauth_accounts (id, user_id, provider, provider_user_id, provider_email, "
+            "provider_username, provider_name, provider_avatar_url, access_token_expires_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
         ).bind(oauth_id, user_id, provider, provider_user_id,
-                _d1_val(provider_email), _d1_val(provider_name),
-                _d1_val(provider_avatar_url), _d1_val(access_token_expires_at)).run()
+                _d1_val(provider_email), _d1_val(provider_username),
+                _d1_val(provider_name), _d1_val(provider_avatar_url),
+                _d1_val(access_token_expires_at)).run()
 
     async def update_oauth_account(self, provider: str, provider_user_id: str,
-                                    provider_email: str = None, provider_name: str = None,
+                                    provider_email: str = None, provider_username: str = None,
+                                    provider_name: str = None,
                                     provider_avatar_url: str = None, access_token_expires_at: str = None) -> None:
         """Update OAuth account info on each login."""
         await self.db.prepare(
-            "UPDATE oauth_accounts SET provider_email = ?, provider_name = ?, provider_avatar_url = ?, "
+            "UPDATE oauth_accounts SET provider_email = ?, provider_username = ?, provider_name = ?, provider_avatar_url = ?, "
             "access_token_expires_at = ?, updated_at = datetime('now') "
             "WHERE provider = ? AND provider_user_id = ?"
-        ).bind(_d1_val(provider_email), _d1_val(provider_name),
+        ).bind(_d1_val(provider_email), _d1_val(provider_username), _d1_val(provider_name),
                 _d1_val(provider_avatar_url), _d1_val(access_token_expires_at),
                 provider, provider_user_id).run()
 
@@ -147,7 +156,7 @@ class UserRepository:
     async def get_oauth_accounts_by_user(self, user_id: str) -> list[dict]:
         """Get all OAuth accounts linked to a user with detailed info."""
         result = await self.db.prepare(
-            "SELECT id, user_id, provider, provider_user_id, provider_email, provider_name, "
+            "SELECT id, user_id, provider, provider_user_id, provider_email, provider_username, provider_name, "
             "provider_avatar_url, access_token_expires_at, created_at, updated_at "
             "FROM oauth_accounts WHERE user_id = ?"
         ).bind(user_id).run()

@@ -8,6 +8,10 @@ JWT_SECRET="replace-with-a-random-secret-of-at-least-32-characters"
 # Google OAuth 2.0 client secret — from Google Cloud Console > APIs & Services > Credentials
 GOOGLE_CLIENT_SECRET="your-google-client-secret-here"
 
+# GitHub OAuth App credentials
+GITHUB_CLIENT_ID="your-github-client-id-here"
+GITHUB_CLIENT_SECRET="your-github-client-secret-here"
+
 # Resend API key — from resend.com Dashboard
 RESEND_API_KEY="re_your-resend-api-key-here"
 

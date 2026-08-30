@@ -85,6 +85,7 @@ class SetPasswordRequest(BaseModel):
 class OAuthAccountInfo(BaseModel):
     provider: str
     provider_user_id: str
+    provider_username: str | None = None
     provider_email: str | None = None
     provider_name: str | None = None
     provider_avatar_url: str | None = None

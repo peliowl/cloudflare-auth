@@ -44,6 +44,14 @@ async def get_current_user(request: Request, env=asgi.env) -> dict:
     }
 
 
+async def get_current_user_or_none(request: Request, env=asgi.env) -> dict | None:
+    """Resolve the browser user for page redirects without exposing auth errors."""
+    try:
+        return await get_current_user(request, env)
+    except (HTTPException, InvalidToken):
+        return None
+
+
 def require_role(required_role: str):
     """Factory that returns a dependency verifying the user has the required role."""
     async def role_checker(current_user: dict = Depends(get_current_user)) -> dict:

@@ -51,6 +51,7 @@
             var parsed = new URL(url);
             return parsed.protocol === 'https:' && (
                 parsed.hostname === 'lh3.google.com' ||
+                parsed.hostname === 'avatars.githubusercontent.com' ||
                 parsed.hostname.endsWith('.googleusercontent.com')
             );
         } catch (_) {
@@ -101,7 +102,11 @@
         accounts.forEach(function (oa) {
             var row = document.createElement('div');
             row.className = 'flex items-center gap-3 py-3';
-            var providerLabel = oa.provider === 'google' ? 'Google' : oa.provider;
+            var providerLabels = {
+                google: 'Google',
+                github: 'GitHub'
+            };
+            var providerLabel = providerLabels[oa.provider] || oa.provider;
             var image = createAvatar(oa.provider_avatar_url, 'w-10 h-10 rounded-full object-cover flex-shrink-0');
             if (image) {
                 row.appendChild(image);
@@ -115,12 +120,24 @@
             details.className = 'min-w-0 flex-1';
             var name = document.createElement('div');
             name.className = 'text-sm font-medium text-slate-900 truncate';
-            name.textContent = oa.provider_name || providerLabel;
+            name.textContent = oa.provider_name || oa.provider_username || providerLabel;
             var email = document.createElement('div');
             email.className = 'text-xs text-slate-400 truncate';
             email.textContent = oa.provider_email || '-';
             details.appendChild(name);
+            if (oa.provider_username) {
+                var username = document.createElement('div');
+                username.className = 'text-xs text-slate-500 truncate';
+                username.textContent = '@' + oa.provider_username;
+                details.appendChild(username);
+            }
             details.appendChild(email);
+            if (oa.created_at) {
+                var boundAt = document.createElement('div');
+                boundAt.className = 'text-xs text-slate-400 truncate';
+                boundAt.textContent = '绑定时间：' + oa.created_at;
+                details.appendChild(boundAt);
+            }
 
             var badge = document.createElement('span');
             badge.className = 'text-xs text-slate-400 flex-shrink-0';

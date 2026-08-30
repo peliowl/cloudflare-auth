@@ -63,7 +63,7 @@
                 return;
             }
 
-            window.location.replace('/');
+            window.location.replace('/profile.html');
         })
         .catch(function () {
             showAlert('网络错误，请检查连接后重试', 'error');

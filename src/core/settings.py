@@ -11,6 +11,7 @@ class OAuthProviderConfig:
     scope: str
     client_id_var: str
     client_secret_var: str
+    userinfo_emails_url: str | None = None
     email_verified_required: bool = True
 
 
@@ -44,19 +45,33 @@ class AppSettings:
 
         redirect_base = _optional(env, "OAUTH_REDIRECT_BASE_URL", "")
         google_client_id_var = "GOOGLE_CLIENT_ID"
+        github_client_id_var = "GITHUB_CLIENT_ID"
         providers = {
             "google": OAuthProviderConfig(
                 name="google",
                 authorize_url="https://accounts.google.com/o/oauth2/v2/auth",
                 token_url="https://oauth2.googleapis.com/token",
                 userinfo_url="https://www.googleapis.com/oauth2/v2/userinfo",
+                userinfo_emails_url=None,
                 scope="openid email profile",
                 client_id_var=google_client_id_var,
                 client_secret_var="GOOGLE_CLIENT_SECRET",
-            )
+            ),
+            "github": OAuthProviderConfig(
+                name="github",
+                authorize_url="https://github.com/login/oauth/authorize",
+                token_url="https://github.com/login/oauth/access_token",
+                userinfo_url="https://api.github.com/user",
+                userinfo_emails_url="https://api.github.com/user/emails",
+                scope="read:user user:email",
+                client_id_var=github_client_id_var,
+                client_secret_var="GITHUB_CLIENT_SECRET",
+            ),
         }
         _required(env, google_client_id_var)
         _required(env, "GOOGLE_CLIENT_SECRET")
+        _required(env, github_client_id_var)
+        _required(env, "GITHUB_CLIENT_SECRET")
         if not redirect_base:
             raise RuntimeError("OAUTH_REDIRECT_BASE_URL is required")
 

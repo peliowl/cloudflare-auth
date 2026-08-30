@@ -39,7 +39,7 @@
     })
     .then(function (data) {
         if (data && data.success) {
-            window.location.replace('/');
+            window.location.replace('/profile.html');
         } else {
             throw new Error('登录结果不完整');
         }

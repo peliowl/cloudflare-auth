@@ -1,10 +1,12 @@
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.responses import JSONResponse
+from fastapi.responses import RedirectResponse
 from starlette.datastructures import Headers
 from starlette.requests import Request
 from urllib.parse import urlparse
 
 from auth.oauth_router import oauth_router
+from auth.dependencies import get_current_user_or_none
 from auth.router import auth_router
 from core.errors import DomainError
 from users.router import users_router
@@ -15,6 +17,19 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(oauth_router)
     app.include_router(users_router)
+
+    @app.get("/", include_in_schema=False)
+    @app.get("/index", include_in_schema=False)
+    @app.get("/index.html", include_in_schema=False)
+    async def _redirect_index(
+        current_user: dict | None = Depends(get_current_user_or_none),
+    ):
+        target = "/profile.html" if current_user else "/login.html"
+        return RedirectResponse(
+            url=target,
+            status_code=302,
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz():

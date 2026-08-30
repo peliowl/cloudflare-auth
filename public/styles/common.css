@@ -54,6 +54,24 @@ body.m-body-auth .m-divider {
   font-weight: 300;
 }
 
+/* Inline input and fixed-width button in a single verification row */
+.verification-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.m-input.m-input-inline {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+}
+
+.m-button-outline.m-button-inline {
+  flex: 0 0 auto;
+  width: 7.5rem;
+}
+
 /* 主按钮 */
 .m-button-primary {
   width: 100%;

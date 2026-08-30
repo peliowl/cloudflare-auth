@@ -39,8 +39,9 @@ class OAuthService:
             "response_type": "code",
             "scope": config.scope,
             "state": state_id,
-            "prompt": "select_account",
         }
+        if provider != "github":
+            params["prompt"] = "select_account"
         return f"{config.authorize_url}?{urlencode(params)}"
 
     async def handle_callback(
@@ -79,6 +80,7 @@ class OAuthService:
             provider_user_id=user_info["provider_user_id"],
             email=user_info["email"],
             name=user_info["name"],
+            provider_username=user_info.get("provider_username"),
             avatar_url=user_info.get("avatar_url"),
             access_token_expires_at=expires_at,
         )
@@ -119,24 +121,52 @@ class OAuthService:
         headers = Headers.new()
         headers.set("Authorization", f"Bearer {access_token}")
         headers.set("Accept", "application/json")
-        data = await self._request_json(config.userinfo_url, method="GET", headers=headers)
+        if provider == "github":
+            headers.set("Accept", "application/vnd.github+json")
+            headers.set("User-Agent", "cloudflare-auth")
+            headers.set("X-GitHub-Api-Version", "2026-03-10")
 
-        email = self._attr(data, "email")
-        provider_user_id = self._attr(data, "id") or self._attr(data, "sub")
-        if not email or not provider_user_id:
-            raise OAuthProviderError("第三方账号缺少必需信息")
+            user = await self._request_json(config.userinfo_url, method="GET", headers=headers)
+            provider_user_id = self._attr(user, "id")
+            provider_username = self._attr(user, "login")
+            if not provider_user_id or not provider_username:
+                raise OAuthProviderError("第三方账号缺少必需信息")
 
-        verified_raw = self._attr(data, "email_verified") or self._attr(data, "verified_email")
-        email_verified = str(verified_raw).lower() in {"1", "true", "yes"}
+            display_name = self._attr(user, "name") or provider_username
+            avatar_url = self._https_avatar(self._attr(user, "avatar_url"))
+
+            emails = await self._request_json(
+                config.userinfo_emails_url, method="GET", headers=headers
+            ) if config.userinfo_emails_url else []
+            email = None
+            email_verified = False
+            for item in emails:
+                if self._bool(item, "primary") and self._bool(item, "verified"):
+                    email = self._attr(item, "email")
+                    email_verified = True
+                    break
+        else:
+            data = await self._request_json(config.userinfo_url, method="GET", headers=headers)
+            email = self._attr(data, "email")
+            provider_user_id = self._attr(data, "id") or self._attr(data, "sub")
+            if not email or not provider_user_id:
+                raise OAuthProviderError("第三方账号缺少必需信息")
+
+            verified_raw = self._attr(data, "email_verified") or self._attr(data, "verified_email")
+            email_verified = str(verified_raw).lower() in {"1", "true", "yes"}
+            display_name = self._attr(data, "name") or email.split("@")[0]
+            avatar_url = self._https_avatar(self._attr(data, "picture"))
+            provider_username = None
+
         if config.email_verified_required and not email_verified:
             raise UnverifiedOAuthEmail()
-        name = self._attr(data, "name") or email.split("@")[0]
-        avatar_url = self._https_avatar(self._attr(data, "picture"))
-        _ = provider
+        if not email:
+            raise OAuthProviderError("第三方账号缺少必需信息")
         return {
             "email": email.lower(),
             "email_verified": email_verified,
-            "name": name,
+            "name": display_name,
+            "provider_username": provider_username,
             "provider_user_id": provider_user_id,
             "avatar_url": avatar_url,
         }
@@ -148,6 +178,7 @@ class OAuthService:
         provider_user_id: str,
         email: str,
         name: str,
+        provider_username: str | None,
         avatar_url: str | None,
         access_token_expires_at: str | None,
     ) -> dict:
@@ -157,6 +188,7 @@ class OAuthService:
                 provider,
                 provider_user_id,
                 provider_email=email,
+                provider_username=provider_username,
                 provider_name=name,
                 provider_avatar_url=avatar_url,
                 access_token_expires_at=access_token_expires_at,
@@ -169,6 +201,7 @@ class OAuthService:
             await self.user_repo.create_oauth_account(
                 existing_user["id"], provider, provider_user_id,
                 provider_email=email,
+                provider_username=provider_username,
                 provider_name=name,
                 provider_avatar_url=avatar_url,
                 access_token_expires_at=access_token_expires_at,
@@ -185,6 +218,7 @@ class OAuthService:
             provider=provider,
             provider_user_id=provider_user_id,
             provider_email=email,
+            provider_username=provider_username,
             provider_name=name,
             provider_avatar_url=avatar_url,
             access_token_expires_at=access_token_expires_at,
@@ -204,6 +238,13 @@ class OAuthService:
             raise OAuthProviderError() from exc
 
     @staticmethod
+    def _bool(obj, key: str) -> bool:
+        try:
+            return bool(getattr(obj, key, None))
+        except Exception:
+            return False
+
+    @staticmethod
     def _attr(obj, key: str) -> str | None:
         try:
             value = getattr(obj, key, None)
@@ -218,11 +259,12 @@ class OAuthService:
     def _https_avatar(url: str | None) -> str | None:
         if not url or not url.startswith("https://"):
             return None
-        allowed = (".googleusercontent.com", "lh3.google.com")
         from urllib.parse import urlparse
 
         host = urlparse(url).hostname or ""
-        return url if host == "lh3.google.com" or host.endswith(".googleusercontent.com") else None
+        allowed_hosts = {"avatars.githubusercontent.com", "lh3.google.com"}
+        allowed_suffixes = (".googleusercontent.com",)
+        return url if host in allowed_hosts or host.endswith(allowed_suffixes) else None
 
     def _config(self, provider: str) -> OAuthProviderConfig:
         try:

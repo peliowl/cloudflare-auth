@@ -67,6 +67,7 @@ async def get_my_detail(current_user: dict = Depends(get_current_user), env=asgi
         OAuthAccountInfo(
             provider=oa.get("provider", ""),
             provider_user_id=oa.get("provider_user_id", ""),
+            provider_username=oa.get("provider_username"),
             provider_email=oa.get("provider_email"),
             provider_name=oa.get("provider_name"),
             provider_avatar_url=oa.get("provider_avatar_url"),
